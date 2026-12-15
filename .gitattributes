@@ -1,0 +1,18 @@
+
+/Runtime/RaspberryPi/** -text
+/FirmwareReleases/RaspberryPi/2026-12-*/** -text
+/host/bmi30_split_bundles/2026-12-12-142000-network-priority/** -text
+/host/bmi30_firmware_release.env -text
+/host/bmi30_split_active_version.env -text
+/switch_bmi30_split_versions.sh -text
+/utilities/bmi30_portable_assets.py -text
+/utilities/bmi30_runtime_policy.py -text
+/utilities/bmi30_server_files.py -text
+/utilities/bmi30_server_update.py -text
+/utilities/create_bmi30_split_bundle.sh -text
+/utilities/list_tools.sh -text
+/utilities/menu.sh -text
+/utilities/migrate_system_between_disks.sh -text
+/utilities/portal_firmware_operation.sh -text
+/utilities/retire_drive_firmware.sh -text
+/utilities/server_firmware.sh -text

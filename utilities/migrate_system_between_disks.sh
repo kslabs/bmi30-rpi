@@ -99,37 +99,14 @@ require_cmds() {
 }
 
 run_precopy_backup() {
-    local backup_script backup_user user_home manifest
-
     if (( SYNC_ONLY == 1 )); then
         info "Sync-only режим: pre-copy local snapshot не требуется"
         return
     fi
-
-    backup_script="$SCRIPT_DIR/backup_to_cloud.sh"
-    [[ -x "$backup_script" ]] || die "Не найден исполняемый backup-скрипт: $backup_script"
-
-    info "Перед полным копированием создаю локальный safety snapshot проекта"
-
-    backup_user="${SUDO_USER:-}"
-    if [[ -n "$backup_user" && "$backup_user" != "root" ]]; then
-        user_home="$(getent passwd "$backup_user" | awk -F: '{print $6}')"
-        [[ -n "$user_home" ]] || die "Не удалось определить HOME пользователя $backup_user"
-        # Backup запускается от имени обычного пользователя. Если release manifest
-        # остался во владении root после прошлого запуска напрямую под root, вернём
-        # его владельцу, иначе перезапись manifest упадёт с Permission denied.
-        manifest="$WORKSPACE_DIR/host/bmi30_firmware_release.env"
-        if [[ -e "$manifest" && "$(stat -c %U "$manifest" 2>/dev/null)" != "$backup_user" ]]; then
-            warn "Manifest $manifest принадлежит не $backup_user, возвращаю владельца"
-            chown "$backup_user" "$manifest" || warn "Не удалось сменить владельца manifest: $manifest"
-        fi
-        sudo -u "$backup_user" env \
-            HOME="$user_home" \
-            CONFIG_FILE="$SCRIPT_DIR/backup_to_cloud.conf" \
-            bash "$backup_script" --local-only
-    else
-        env CONFIG_FILE="$SCRIPT_DIR/backup_to_cloud.conf" bash "$backup_script" --local-only
-    fi
+    local backup_script="$SCRIPT_DIR/server_firmware.sh"
+    [[ -x "$backup_script" ]] || die "Не найдена утилита локального снимка: $backup_script"
+    info "Перед полным копированием сохраняю локальный комплект и настройки; номер версии не меняется"
+    "$backup_script" backup-local --project "$WORKSPACE_DIR"
 }
 
 step() {
@@ -1011,6 +988,8 @@ copy_root_files() {
     detach_source_virtual_mounts
     source_bytes="$(copy_source_size_bytes "$SOURCE_ROOT_COPY_MNT")"
     rsync_status=0
+    # XRDP client drives are session-only FUSE mounts inaccessible even to
+    # root. Exclude the mount itself; rsync -x alone still tries to stat it.
     run_rsync_with_heartbeat "rootfs" "$TARGET_ROOT_MNT" "$source_bytes" \
         rsync -aHAXx --numeric-ids --delete --human-readable --outbuf=L --info=progress2,stats1 \
         --exclude=/boot/firmware/* \
@@ -1022,6 +1001,7 @@ copy_root_files() {
         --exclude=/mnt/* \
         --exclude=/media/* \
         --exclude=/var/backups/bmi30-agent/*** \
+        --exclude=/home/*/thinclient_drives/*** \
         --exclude=/home/*/.cache/gvfs \
         --exclude=/home/*/.cache/gvfs/ \
         --exclude=/home/*/.cache/gvfs/*** \
@@ -1249,6 +1229,15 @@ configure_target_shared_desktop() {
         return
     fi
 
+    # A copy must keep native/on-demand XRDP, including a transition staged on
+    # a source whose old desktop is still in use. Do not resurrect its VNC bridge.
+    if [[ -f "$TARGET_ROOT_MNT/var/lib/bmi30/rdp-on-demand/pending.json" ]] ||
+       grep -Eq '^[[:space:]]*autorun[[:space:]]*=[[:space:]]*Xorg[[:space:]]*$' "$xrdp_ini"; then
+        rm -f "$x11vnc_wants"
+        ok "Сохранён XRDP по подключению пользователя; общий VNC desktop не включается"
+        return
+    fi
+
     info "Настраиваю XRDP на общий рабочий стол :0"
 
     awk '
@@ -1463,7 +1452,7 @@ main() {
     step "Подготовка автоподнятия Ethernet portal на целевой системе"
     install_boot_ethernet_portal_enable
 
-    step "Настройка одного общего рабочего стола XRDP на цели"
+    step "Сохранение выбранного режима удалённого рабочего стола на цели"
     configure_target_shared_desktop
 
     step "Синхронизация и отчёт"

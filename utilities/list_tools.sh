@@ -29,12 +29,10 @@ printf "Ethernet portal mode:\n"
 printf "  %s\n" "sudo ./utilities/setup_ethernet_portal.sh install"
 printf "  %s\n" "./utilities/setup_ethernet_portal.sh status"
 printf "\n"
-printf "Firmware release / cloud update:\n"
-printf "  %s\n" "./utilities/backup_to_cloud.sh --force"
-printf "  %s\n" "./utilities/backup_to_cloud.sh --local-only"
-printf "  %s\n" "./utilities/cloud_sync_now.sh --today-only"
-printf "  %s\n" "./utilities/update_from_cloud.sh --force"
-printf "  %s\n" "./utilities/backup_status.sh"
-printf "\n"
+printf "Версии на сервере BMI30:\n"
+for action in check download update rollback restore-original publish backup-local; do
+    printf '  ./utilities/server_firmware.sh %s\n' "$action"
+done
+printf '\n'
 printf "Описание утилит:\n"
 printf "  %s\n" "$BASE_DIR/README.md"

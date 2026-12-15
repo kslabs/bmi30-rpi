@@ -120,74 +120,7 @@ show_core_service_details() {
     systemctl --no-pager --full status "$BMI30_CORE_SERVICE" || true
 }
 
-show_menu() {
-    printf "\nBMI30 Utilities Menu\n"
-    printf "===================\n"
-    show_bmi30_core_status
-    printf "\n"
-    printf "1. Проверить источник загрузки\n"
-    printf "2. Проверить BOOT_ORDER загрузчика\n"
-    printf "3. Сделать USB приоритетом загрузки\n"
-    printf "4. Полное копирование USB -> eMMC\n"
-    printf "5. Синхронизировать изменения USB -> eMMC\n"
-    printf "6. Полное копирование eMMC -> USB\n"
-    printf "7. Синхронизировать изменения eMMC -> USB\n"
-    printf "8. Обновить уникальное имя по серийному номеру\n"
-    printf "9. Включить Ethernet portal mode\n"
-    printf "10. Показать список утилит\n"
-    printf "11. Открыть README утилит\n"
-    printf "12. Задеплоить hotspot_info_server.py (обновить страницу)\n"
-    printf "13. Опубликовать текущую прошивку в облако\n"
-    printf "14. Меню версий BMI30 split-системы\n"
-    printf "15. Запустить BMI30 split-систему\n"
-    printf "16. Остановить BMI30 split-систему\n"
-    printf "17. Проверить и установить последнюю прошивку из облака\n"
-    printf "18. Принудительно переустановить последнюю прошивку из облака\n"
-    printf "19. Показать подробный статус BMI30 split-системы\n"
-    printf "20. Проверить статус cloud sync\n"
-    printf "0. Выход\n"
-}
-
-while true; do
-    show_menu
-    printf "\nВыберите действие: "
-    read -r choice
-
-    case "$choice" in
-        1)
-            run_action "Проверка источника загрузки" bash "$SCRIPT_DIR/check_boot_source.sh"
-            ;;
-        2)
-            run_action "Проверка BOOT_ORDER" bash "$SCRIPT_DIR/check_bootloader.sh"
-            ;;
-        3)
-            run_action "USB-first в BOOT_ORDER" sudo bash "$SCRIPT_DIR/set_usb_boot_priority.sh"
-            ;;
-        4)
-            run_action "Полное копирование USB -> eMMC" sudo bash "$SCRIPT_DIR/migrate_system_to_emmc.sh"
-            ;;
-        5)
-            run_action "Синхронизация изменений USB -> eMMC" sudo bash "$SCRIPT_DIR/sync_system_to_emmc.sh"
-            ;;
-        6)
-            run_action "Полное копирование eMMC -> USB" sudo bash "$SCRIPT_DIR/migrate_system_to_usb.sh"
-            ;;
-        7)
-            run_action "Синхронизация изменений eMMC -> USB" sudo bash "$SCRIPT_DIR/sync_system_to_usb.sh"
-            ;;
-        8)
-            run_action "Обновление уникального имени" sudo bash "$SCRIPT_DIR/refresh_network_identity.sh"
-            ;;
-        9)
-            run_action "Настройка Ethernet portal mode" sudo bash "$SCRIPT_DIR/setup_ethernet_portal.sh" install
-            ;;
-        10)
-            run_action "Список утилит" bash "$SCRIPT_DIR/list_tools.sh"
-            ;;
-        11)
-            run_action "README утилит" sed -n '1,260p' "$SCRIPT_DIR/README.md"
-            ;;
-        12)
+deploy_portal() {
             run_action "Деплой hotspot_info_server.py" sudo env BMI30_PORTAL_SRC="$WORKSPACE_DIR/hotspot_info_server.py" bash -c '
                 set -euo pipefail
                 src="$BMI30_PORTAL_SRC"
@@ -208,38 +141,121 @@ while true; do
                 systemctl restart bmi30-hotspot-info.service
                 printf "OK: строк: %s\n" "$(wc -l < "$dst")"
             '
-            ;;
-        13)
-            run_action "Публикация текущей прошивки в облако" bash "$SCRIPT_DIR/backup_to_cloud.sh" --force
-            ;;
-        14)
-            run_action "Меню версий BMI30 split-системы" bash "$WORKSPACE_DIR/switch_bmi30_split_versions.sh"
-            ;;
-        15)
-            run_core_service_action "Запуск BMI30 split-системы" start
-            ;;
-        16)
-            run_core_service_action "Остановка BMI30 split-системы" stop
-            ;;
-        17)
-            run_action "Установка последней прошивки из облака" bash "$SCRIPT_DIR/cloud_sync_now.sh" --today-only
-            ;;
-        18)
-            run_action "Принудительная переустановка последней прошивки из облака" bash "$SCRIPT_DIR/update_from_cloud.sh" --force
-            ;;
-        19)
-            run_action "Статус BMI30 split-системы" show_core_service_details
-            ;;
-        20)
-            run_action "Статус backup" bash "$SCRIPT_DIR/backup_status.sh"
-            ;;
-        0|q|Q|exit)
-            exit 0
-            ;;
-        *)
-            printf "\nНеизвестный пункт меню.\n"
-            ;;
-    esac
+}
 
+show_menu() {
+    printf "\nУтилиты BMI30 split-системы\n==========================\n"
+    show_bmi30_core_status
+    cat <<'EOF'
+
+1. Версии и обновление с сервера
+2. Запустить BMI30
+3. Остановить BMI30
+4. Статус BMI30
+5. Диски и загрузка
+6. Сеть
+7. Обновить страницу портала из локального кода
+8. Справка и команды
+0. Выход
+EOF
+}
+
+versions_menu() {
+    local choice
+    while true; do
+        cat <<'EOF'
+
+Версии и обновление с сервера
+1. Проверить доступную версию
+2. Установить последнюю версию
+3. Откатить последнее обновление
+4. Вернуться к исходной версии
+5. Сохранить текущую версию на сервере
+6. Выбрать сохранённую локальную версию
+7. Скачать последнюю версию без установки
+0. Назад
+EOF
+        read -r -p 'Выберите действие: ' choice || return
+        case "$choice" in
+            1) run_action "Проверка версии" "$SCRIPT_DIR/server_firmware.sh" check ;;
+            2) run_action "Обновление с сервера" "$SCRIPT_DIR/server_firmware.sh" update ;;
+            3) run_action "Откат" "$SCRIPT_DIR/server_firmware.sh" rollback ;;
+            4) run_action "Исходная версия" "$SCRIPT_DIR/server_firmware.sh" restore-original ;;
+            5) run_action "Сохранение на сервере" "$SCRIPT_DIR/server_firmware.sh" publish ;;
+            6) run_action "Локальные версии" bash "$WORKSPACE_DIR/switch_bmi30_split_versions.sh" ;;
+            7) run_action "Скачивание без установки" "$SCRIPT_DIR/server_firmware.sh" download ;;
+            0|q|Q) return ;;
+            *) printf 'Неизвестный пункт.\n'; continue ;;
+        esac
+        pause_menu
+    done
+}
+
+disks_menu() {
+    local choice
+    while true; do
+        cat <<'EOF'
+
+Диски и загрузка
+1. Проверить источник загрузки
+2. Проверить BOOT_ORDER
+3. Сделать USB приоритетом загрузки
+4. Полное копирование USB → eMMC
+5. Синхронизировать изменения USB → eMMC
+6. Полное копирование eMMC → USB
+7. Синхронизировать изменения eMMC → USB
+0. Назад
+EOF
+        read -r -p 'Выберите действие: ' choice || return
+        case "$choice" in
+            1) run_action "Источник загрузки" bash "$SCRIPT_DIR/check_boot_source.sh" ;;
+            2) run_action "BOOT_ORDER" bash "$SCRIPT_DIR/check_bootloader.sh" ;;
+            3) run_action "USB-first" sudo bash "$SCRIPT_DIR/set_usb_boot_priority.sh" ;;
+            4) run_action "USB → eMMC" sudo bash "$SCRIPT_DIR/migrate_system_to_emmc.sh" ;;
+            5) run_action "Синхронизация USB → eMMC" sudo bash "$SCRIPT_DIR/sync_system_to_emmc.sh" ;;
+            6) run_action "eMMC → USB" sudo bash "$SCRIPT_DIR/migrate_system_to_usb.sh" ;;
+            7) run_action "Синхронизация eMMC → USB" sudo bash "$SCRIPT_DIR/sync_system_to_usb.sh" ;;
+            0|q|Q) return ;;
+            *) printf 'Неизвестный пункт.\n'; continue ;;
+        esac
+        pause_menu
+    done
+}
+
+network_menu() {
+    local choice
+    printf '\nСеть\n1. Обновить уникальное имя прибора\n2. Включить Ethernet portal mode\n0. Назад\n'
+    read -r -p 'Выберите действие: ' choice || return
+    case "$choice" in
+        1) run_action "Имя прибора" sudo bash "$SCRIPT_DIR/refresh_network_identity.sh" ;;
+        2) run_action "Ethernet portal mode" sudo bash "$SCRIPT_DIR/setup_ethernet_portal.sh" install ;;
+        0|q|Q) return ;;
+        *) printf 'Неизвестный пункт.\n' ;;
+    esac
     pause_menu
-done
+}
+
+main() {
+    local choice
+    while true; do
+        show_menu
+        read -r -p 'Выберите действие: ' choice || return
+        case "$choice" in
+            1) versions_menu; continue ;;
+            2) run_core_service_action "Запуск BMI30" start ;;
+            3) run_core_service_action "Остановка BMI30" stop ;;
+            4) run_action "Статус BMI30" show_core_service_details ;;
+            5) disks_menu; continue ;;
+            6) network_menu; continue ;;
+            7) deploy_portal ;;
+            8) run_action "Справка и команды" bash "$SCRIPT_DIR/list_tools.sh" ;;
+            0|q|Q|exit) return ;;
+            *) printf 'Неизвестный пункт.\n'; continue ;;
+        esac
+        pause_menu
+    done
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+fi

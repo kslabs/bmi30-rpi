@@ -16,14 +16,24 @@ INSTALLED_CONFIG_DST="${BMI30_INSTALLED_CONFIG_DST:-/usr/local/bin/host/bmi30_co
 PERSISTENT_CONFIG_PATH="${BMI30_PERSISTENT_CONFIG_PATH:-$HOST_DIR/bmi30_config.json}"
 PERSISTENT_MODE_STATE_PATH="${BMI30_PERSISTENT_MODE_STATE_PATH:-$HOST_DIR/bmi30_sel.json}"
 PORTAL_CONFIG_DROPIN="${BMI30_PORTAL_CONFIG_DROPIN:-/etc/systemd/system/${PORTAL_SERVICE}.d/10-bmi30-persistent-config.conf}"
+PULSE_DEFAULT_PA="${BMI30_PULSE_DEFAULT_PA:-/etc/pulse/default.pa}"
 SERVICE_URL_DEFAULT="http://127.0.0.1:8765"
-ACTIVATE_PRESERVE_CONFIG="${BMI30_ACTIVATE_PRESERVE_CONFIG:-0}"
 RELEASE_MANIFEST_OVERRIDE="${BMI30_RELEASE_MANIFEST_OVERRIDE:-}"
 PREVIOUS_ACTIVE_ENV_OVERRIDE="${BMI30_PREVIOUS_ACTIVE_ENV_OVERRIDE:-}"
 SELECTED_BY_OVERRIDE="${BMI30_SPLIT_SELECTED_BY_OVERRIDE:-terminal-menu}"
 AGENT_BOOTSTRAP="${BMI30_AGENT_BOOTSTRAP:-$SCRIPT_DIR/utilities/install_bmi30_agent_from_project.sh}"
+PORTABLE_ASSETS="$SCRIPT_DIR/utilities/bmi30_portable_assets.py"
 
 declare -a BUNDLE_IDS=()
+
+offline_activation() {
+    [[ "${BMI30_OFFLINE_ACTIVATION:-0}" == "1" ]]
+}
+
+runtime_systemctl() {
+    offline_activation && return 0
+    sudo systemctl "$@"
+}
 
 current_menu_month() {
     local month="${BMI30_VERSION_MENU_MONTH:-$(date +%Y-%m)}"
@@ -94,7 +104,7 @@ load_active_env() {
 
 clear_bundle_env() {
     unset BMI30_BUNDLE_FORMAT BMI30_BUNDLE_ID BMI30_BUNDLE_LABEL BMI30_BUNDLE_ORIGIN
-    unset BMI30_BUNDLE_HARDWARE_PWM
+    unset BMI30_BUNDLE_HARDWARE_PWM BMI30_BUNDLE_PORTABLE_SYSTEM
     unset BMI30_BUNDLE_CREATED_AT BMI30_BUNDLE_SOURCE_CORE_PATH BMI30_BUNDLE_SOURCE_ENGINE_PATH
     unset BMI30_BUNDLE_CORE_REL BMI30_BUNDLE_ENGINE_REL BMI30_BUNDLE_GUI_REL BMI30_BUNDLE_PORTAL_REL
     unset BMI30_BUNDLE_PROJECT_CONFIG_REL BMI30_BUNDLE_SYSTEM_CONFIG_REL
@@ -179,6 +189,11 @@ validate_bundle() {
         return 1
     fi
 
+    if [[ "${BMI30_BUNDLE_PORTABLE_SYSTEM:-0}" == "1" && "$id" != "2026-10-23-1514" ]]; then
+        [[ -f "$PORTABLE_ASSETS" && -f "$dir/metadata/portable-assets.json" ]] || return 1
+        python3 "$PORTABLE_ASSETS" validate --bundle "$dir" >/dev/null || return 1
+    fi
+
     if [[ "$quiet" != "1" ]]; then
         printf '[ OK ] %s — %s\n' "$id" "$BMI30_BUNDLE_LABEL"
     fi
@@ -261,6 +276,10 @@ service_state_text() {
 }
 
 show_runtime_status() {
+    if offline_activation; then
+        printf 'Offline runtime prepared; service checks require booting this disk.\n'
+        return 0
+    fi
     load_active_env
     printf 'Активный полный комплект: %s\n' "${BMI30_SPLIT_BUNDLE_ID:-не назначен}"
     printf 'Core:   %s\n' "${BMI30_CORE_PATH:-не задан}"
@@ -295,6 +314,7 @@ legacy_monolith_pids() {
 }
 
 stop_legacy_monolith() {
+    offline_activation && return 0
     local -a pids=()
     local pid alive
     command -v pgrep >/dev/null 2>&1 || {
@@ -325,7 +345,7 @@ stop_legacy_monolith() {
 
 install_project_agent() {
     if [[ "${BMI30_AGENT_BOOTSTRAPPED:-0}" == "1" ]]; then
-        info 'BMI30 Agent уже проверен текущей cloud-update транзакцией'
+        info 'BMI30 Agent уже проверен текущей транзакцией обновления'
         return 0
     fi
     [[ -x "$AGENT_BOOTSTRAP" ]] || {
@@ -367,6 +387,9 @@ write_active_env() {
         printf 'BMI30_PROJECT_CONFIG_PATH=%q\n' "$(runtime_rel "$BMI30_BUNDLE_PROJECT_CONFIG_REL")"
         printf 'BMI30_CONFIG_JSON=%q\n' "$PERSISTENT_CONFIG_PATH"
         printf 'BMI30_MODE_STATE_JSON=%q\n' "$PERSISTENT_MODE_STATE_PATH"
+        printf 'BMI30_DC_FILE=%q\n' "$SCRIPT_DIR/host/bmi30_active_runtime/project/host/dc_offset_samples.npz"
+        printf 'BMI30_TAG_RESPONSE_FILTER_DIR=%q\n' "$SCRIPT_DIR/host/bmi30_active_runtime/project/host/tag_response_filters"
+        printf 'BMI30_PLAYER_RECORD_DIR=%q\n' "$SCRIPT_DIR/host/bmi30_active_runtime/project/host/player_recordings"
         printf 'BMI30_FIRMWARE_MANIFEST=%q\n' "$SCRIPT_DIR/$(runtime_rel "$BMI30_BUNDLE_RELEASE_REL")"
         printf 'BMI30_SERVICE_URL=%q\n' "$SERVICE_URL_DEFAULT"
     } > "$tmp"
@@ -420,12 +443,11 @@ deploy_system_runtime_from_dir() {
     sudo install -d -m 0755 "$(dirname -- "$PORTAL_DST")" "$(dirname -- "$INSTALLED_CONFIG_DST")" || return 1
     sudo install -d -m 0755 "$(dirname -- "$PORTAL_CONFIG_DST")" || return 1
     sudo install -p -m 0755 "$portal_src" "$PORTAL_DST" || return 1
-    # These two legacy locations remain synchronized fallbacks only. Core,
-    # engine and Portal all use PERSISTENT_CONFIG_PATH at runtime, so bundle
-    # activation and rollback can never replace the user's last saved values.
-    sudo install -m 0640 "$PERSISTENT_CONFIG_PATH" "$PORTAL_CONFIG_DST" || return 1
-    sudo install -m 0644 "$PERSISTENT_CONFIG_PATH" "$INSTALLED_CONFIG_DST" || return 1
-    info 'Постоянные настройки устройства сохранены и синхронизированы'
+    # Keep security/auth settings and the current activation's detector state
+    # synchronized. New-version defaults were selected after services stopped.
+    [[ -f "$PORTAL_CONFIG_DST" ]] || install_private_config_mirror "$PERSISTENT_CONFIG_PATH" "$PORTAL_CONFIG_DST" || return 1
+    [[ -f "$INSTALLED_CONFIG_DST" ]] || install_private_config_mirror "$PERSISTENT_CONFIG_PATH" "$INSTALLED_CONFIG_DST" || return 1
+    info 'Настройки доступа и параметры активной версии синхронизированы'
     if [[ "$use_release_override" == "1" && -n "$RELEASE_MANIFEST_OVERRIDE" ]]; then
         [[ -f "$RELEASE_MANIFEST_OVERRIDE" ]] || return 1
         install -m 0644 "$RELEASE_MANIFEST_OVERRIDE" "$release_src" || return 1
@@ -440,6 +462,14 @@ deploy_system_runtime_from_dir() {
     fi
     install -m 0644 "$release_src" "$HOST_DIR/bmi30_firmware_release.env" || return 1
     restore_workspace_file_owner "$HOST_DIR/bmi30_firmware_release.env" || return 1
+}
+
+install_private_config_mirror() {
+    local source="$1" target="$2" mode=0640
+    if [[ -f "$target" && "$(stat -c '%a' -- "$target")" == "600" ]]; then
+        mode=0600
+    fi
+    sudo install -m "$mode" "$source" "$target"
 }
 
 configure_hardware_pwm() {
@@ -548,38 +578,13 @@ bundle_id_from_env_file() {
 }
 
 prepare_persistent_runtime_state() {
-    local stage="$1"
-    local staged_config="$stage/$BMI30_BUNDLE_PROJECT_CONFIG_REL"
-    local staged_state="$stage/project/host/bmi30_sel.json"
-
-    if [[ ! -f "$PERSISTENT_CONFIG_PATH" ]]; then
-        install -D -m 0644 "$staged_config" "$PERSISTENT_CONFIG_PATH" || return 1
-        restore_workspace_file_owner "$PERSISTENT_CONFIG_PATH" || return 1
-    fi
-    python3 -m json.tool "$PERSISTENT_CONFIG_PATH" >/dev/null || {
-        warn "Постоянный файл настроек повреждён: $PERSISTENT_CONFIG_PATH"
-        return 1
-    }
-    chmod 0644 "$PERSISTENT_CONFIG_PATH" || return 1
-
-    if [[ ! -f "$PERSISTENT_MODE_STATE_PATH" && -f "$staged_state" ]]; then
-        install -D -m 0644 "$staged_state" "$PERSISTENT_MODE_STATE_PATH" || return 1
-        restore_workspace_file_owner "$PERSISTENT_MODE_STATE_PATH" || return 1
-    fi
-    if [[ -f "$PERSISTENT_MODE_STATE_PATH" ]]; then
-        python3 -m json.tool "$PERSISTENT_MODE_STATE_PATH" >/dev/null || {
-            warn "Постоянный файл последнего режима повреждён: $PERSISTENT_MODE_STATE_PATH"
-            return 1
-        }
-        chmod 0644 "$PERSISTENT_MODE_STATE_PATH" || return 1
-    fi
-
-    rm -f -- "$staged_config"
-    ln -s -- "$PERSISTENT_CONFIG_PATH" "$staged_config"
-    if [[ -f "$PERSISTENT_MODE_STATE_PATH" ]]; then
-        rm -f -- "$staged_state"
-        ln -s -- "$PERSISTENT_MODE_STATE_PATH" "$staged_state"
-    fi
+    local stage="$1" previous_id="$2" id="$3" tx_dir="$4"
+    local -a recovery=()
+    [[ "${BMI30_ACTIVATION_RECOVERY_STATE:-0}" == "1" ]] && recovery=(--recovery)
+    python3 "$SCRIPT_DIR/utilities/bmi30_runtime_policy.py" prepare \
+        --stage-host "$stage/project/host" --active-host "$ACTIVE_RUNTIME_DIR/project/host" \
+        --config "$PERSISTENT_CONFIG_PATH" --mode "$PERSISTENT_MODE_STATE_PATH" \
+        --transaction "$tx_dir" --host "$HOST_DIR" --current "$previous_id" --target "$id" "${recovery[@]}"
 }
 
 configure_portal_persistent_config() {
@@ -595,7 +600,52 @@ configure_portal_persistent_config() {
         return 1
     }
     rm -f -- "$tmp"
-    sudo systemctl daemon-reload || return 1
+    runtime_systemctl daemon-reload || return 1
+}
+
+configure_bluetooth_audio_compatibility() {
+    # PulseAudio 16 cannot decode the ERAZER XP6 mSBC stream reliably.  The
+    # already-installed PipeWire Bluetooth backend keeps that same stream
+    # continuous and exposes its PulseAudio-compatible socket to Portal/Core.
+    local audio_user audio_uid runtime_dir
+    local -a user_systemctl pulse_client
+    audio_user="${BMI30_BLUETOOTH_AUDIO_USER:-techaid}"
+    audio_uid="$(id -u "$audio_user" 2>/dev/null || true)"
+    runtime_dir="/run/user/$audio_uid"
+    user_systemctl=(sudo -u "$audio_user" env "XDG_RUNTIME_DIR=$runtime_dir" systemctl --user)
+    pulse_client=(sudo -u "$audio_user" env "XDG_RUNTIME_DIR=$runtime_dir" "PULSE_SERVER=unix:$runtime_dir/pulse/native")
+    if [[ -n "$audio_uid" ]] \
+        && command -v pipewire-pulse >/dev/null 2>&1 \
+        && command -v wireplumber >/dev/null 2>&1 \
+        && [[ -S "$runtime_dir/bus" ]]
+    then
+        "${user_systemctl[@]}" mask --now --force pulseaudio.socket pulseaudio.service >/dev/null 2>&1 || true
+        if "${user_systemctl[@]}" enable --now \
+            pipewire.socket pipewire.service wireplumber.service pipewire-pulse.socket >/dev/null \
+            && "${pulse_client[@]}" pactl info 2>/dev/null | grep -Fq 'PulseAudio (on PipeWire'
+        then
+            info 'Bluetooth audio uses PipeWire; mSBC wideband and pactl compatibility are active'
+            return 0
+        fi
+        warn 'PipeWire audio activation failed; restoring PulseAudio CVSD fallback'
+        "${user_systemctl[@]}" disable --now pipewire-pulse.socket wireplumber.service >/dev/null 2>&1 || true
+        "${user_systemctl[@]}" unmask pulseaudio.socket pulseaudio.service >/dev/null 2>&1 || true
+        "${user_systemctl[@]}" enable --now pulseaudio.socket pulseaudio.service >/dev/null 2>&1 || true
+    fi
+
+    # Safe fallback for systems without the tested PipeWire Bluetooth stack.
+    [[ -f "$PULSE_DEFAULT_PA" ]] || {
+        warn "PulseAudio config не найден: $PULSE_DEFAULT_PA"
+        return 0
+    }
+    if grep -Eq '^load-module[[:space:]]+module-bluetooth-discover.*enable_msbc=(no|false|0)([[:space:]]|$)' "$PULSE_DEFAULT_PA"; then
+        return 0
+    fi
+    sudo sed -i -E \
+        '/^load-module[[:space:]]+module-bluetooth-discover([[:space:]]|$)/ { s/[[:space:]]+enable_msbc=[^[:space:]]+//g; s/$/ enable_msbc=no/; }' \
+        "$PULSE_DEFAULT_PA" || return 1
+    grep -Eq '^load-module[[:space:]]+module-bluetooth-discover.*enable_msbc=no([[:space:]]|$)' "$PULSE_DEFAULT_PA" || return 1
+    info 'PulseAudio fallback is configured for reliable narrowband CVSD'
 }
 
 wait_service_stable() {
@@ -634,6 +684,7 @@ wait_core_api() {
 }
 
 restart_runtime_services() {
+    offline_activation && return 0
     sudo systemctl restart "$CORE_SERVICE" || return 1
     sudo systemctl restart "$PORTAL_SERVICE" || return 1
     wait_service_stable "$CORE_SERVICE" 3 30 || return 1
@@ -647,7 +698,12 @@ rollback_activation() {
     local env_backup="$3"
 
     warn 'Переключение не завершилось; возвращаю предыдущий комплект'
-    sudo systemctl stop "$CORE_SERVICE" "$PORTAL_SERVICE" >/dev/null 2>&1 || true
+    local assets_backup="$(dirname -- "$env_backup")/portable-assets.before"
+    if [[ -f "$assets_backup/snapshot.json" ]]; then
+        sudo --preserve-env=BMI30_OFFLINE_ACTIVATION python3 "$PORTABLE_ASSETS" restore --backup "$assets_backup" || return 1
+    fi
+    runtime_systemctl stop "$CORE_SERVICE" "$PORTAL_SERVICE" >/dev/null 2>&1 || true
+    python3 "$SCRIPT_DIR/utilities/bmi30_runtime_policy.py" rollback --transaction "$(dirname -- "$env_backup")" || return 1
     remove_runtime_tree "$ACTIVE_RUNTIME_DIR"
     if [[ -d "$rollback_runtime" ]]; then
         mv -- "$rollback_runtime" "$ACTIVE_RUNTIME_DIR"
@@ -658,7 +714,22 @@ rollback_activation() {
     if [[ -n "$previous_id" && -d "$ACTIVE_RUNTIME_DIR" ]] && validate_bundle "$previous_id" 1; then
         deploy_system_runtime_from_dir "$ACTIVE_RUNTIME_DIR" "$previous_id" 0 || true
     fi
-    sudo systemctl restart "$CORE_SERVICE" "$PORTAL_SERVICE" >/dev/null 2>&1 || true
+    runtime_systemctl restart "$CORE_SERVICE" "$PORTAL_SERVICE" >/dev/null 2>&1 || true
+}
+
+secure_runtime_config_mode() {
+    local config="$1"
+    if [[ -L "$config" ]]; then
+        # Activation binds the existing private settings file into the runtime.
+        # Do not follow that link with chmod or loosen the preserved file mode.
+        [[ -f "$config" ]] || return 1
+        [[ "$(readlink -f -- "$config")" == "$(readlink -f -- "$PERSISTENT_CONFIG_PATH")" ]] || return 1
+        return 0
+    fi
+    local mode
+    mode="$(stat -c '%a' -- "$config")" || return 1
+    [[ "$mode" == "600" || "$mode" == "640" ]] && return 0
+    chmod 0640 "$config"
 }
 
 activate_bundle() {
@@ -676,11 +747,6 @@ activate_bundle() {
     mkdir -p "$stage"
 
     rsync -a --delete "$(bundle_dir "$id")/project/" "$stage/project/"
-    if ! prepare_persistent_runtime_state "$stage"; then
-        rm -rf -- "$stage" "$tx_dir"
-        warn "Не удалось подготовить постоянные настройки и последний рабочий режим"
-        return 1
-    fi
     validate_staged_runtime "$stage" "$id" || {
         rm -rf -- "$stage" "$tx_dir"
         warn "Staged runtime не прошёл compile/JSON-проверку: $id"
@@ -707,11 +773,24 @@ activate_bundle() {
         return 1
     fi
 
-    info "Останавливаю BMI30-службы для атомарной замены комплекта"
-    sudo systemctl stop "$CORE_SERVICE" "$PORTAL_SERVICE" || {
+    if offline_activation; then
+        info "Подготавливаю комплект на отключённом загрузочном диске"
+    else
+        info "Останавливаю BMI30-службы для атомарной замены комплекта"
+    fi
+    runtime_systemctl stop "$CORE_SERVICE" "$PORTAL_SERVICE" || {
         rm -rf -- "$stage" "$tx_dir"
         return 1
     }
+
+    # Core/Portal are stopped: no writer may resurrect old detector preferences.
+    if ! prepare_persistent_runtime_state "$stage" "$previous_id" "$id" "$tx_dir"; then
+        python3 "$SCRIPT_DIR/utilities/bmi30_runtime_policy.py" rollback --transaction "$tx_dir" || return 1
+        runtime_systemctl restart "$CORE_SERVICE" "$PORTAL_SERVICE" || true
+        rm -rf -- "$stage" "$tx_dir"
+        warn "Не удалось подготовить заводские параметры новой версии"
+        return 1
+    fi
 
     if [[ -d "$ACTIVE_RUNTIME_DIR" ]]; then
         mv -- "$ACTIVE_RUNTIME_DIR" "$rollback_runtime"
@@ -726,7 +805,7 @@ activate_bundle() {
         rm -rf -- "$tx_dir"
         return 1
     }
-    chmod 0644 "$ACTIVE_RUNTIME_DIR/$BMI30_BUNDLE_PROJECT_CONFIG_REL" || {
+    secure_runtime_config_mode "$ACTIVE_RUNTIME_DIR/$BMI30_BUNDLE_PROJECT_CONFIG_REL" || {
         rollback_activation "$previous_id" "$rollback_runtime" "$env_backup"
         rm -rf -- "$tx_dir"
         return 1
@@ -734,8 +813,12 @@ activate_bundle() {
 
     if ! write_active_env "$id" "$SELECTED_BY_OVERRIDE" \
         || ! deploy_system_runtime_from_dir "$ACTIVE_RUNTIME_DIR" "$id" \
+        || { [[ "$id" != "2026-10-23-1514" && -f "$(bundle_dir "$id")/metadata/portable-assets.json" ]] && \
+             ! sudo --preserve-env=BMI30_OFFLINE_ACTIVATION python3 "$PORTABLE_ASSETS" apply --bundle "$(bundle_dir "$id")" \
+                 --backup "$tx_dir/portable-assets.before"; } \
+        || { [[ "${BMI30_RUNTIME_ONLY:-0}" != "1" ]] && ! configure_bluetooth_audio_compatibility; } \
         || ! configure_portal_persistent_config \
-        || ! configure_hardware_pwm "$id" \
+        || { [[ "${BMI30_RUNTIME_ONLY:-0}" != "1" ]] && ! configure_hardware_pwm "$id"; } \
         || ! restart_runtime_services
     then
         rollback_activation "$previous_id" "$rollback_runtime" "$env_backup"
@@ -809,6 +892,13 @@ interactive_menu() {
 }
 
 main() {
+    if offline_activation; then
+        # Only a deliberately isolated chroot may bypass live runtime checks.
+        # Never bind the host /proc, /sys or /run into that chroot.
+        [[ $EUID -eq 0 && ! -e /proc/1/root && ! -d /run/systemd/system && ! -d /sys/class/pwm ]] \
+            || die 'Offline activation requires an isolated root chroot without host proc/sys/run'
+        export BMI30_RUNTIME_ONLY=1 BMI30_AGENT_BOOTSTRAPPED=1
+    fi
     case "${1:-}" in
         '')
             interactive_menu
